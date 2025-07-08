@@ -22,16 +22,12 @@ if ($HOSTNAME == "default"){
 process SpaceRanger_Segment {
 
 publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /microscope.brightfield_image.tif$/) "outputImage/$filename"}
-publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /websummary.html$/) "outputHTML/$filename"}
 input:
- tuple val(sample_id), file(fastq_1), file(fastq_2), file(target_cytassist_img), file(target_microscope_image), file(custom_alignment)
+ tuple val(sample_id), file(fastq_1), file(fastq_2), file(target_cytassist_img), file(target_microscope_image)
 
 output:
- tuple val(sample_id), file("${sample_id}/${sample_id}.mri.tgz")  ,emit:g_27_output_tgz00 
+ tuple val(name), file("${name}.mri.tgz")  ,emit:g_27_output_tgz00 
  path "microscope.brightfield_image.tif"  ,emit:g_27_tiff_file11 
- path "websummary.html"  ,emit:g_27_outputHTML22 
- path "nucleus_instance_mask.tiff"  ,emit:g_27_tiff_file33 
- path "nucleus_segmentations.geojson"  ,emit:g_27_json44 
 
 container "quay.io/kyle92/spaceranger:4.0.1"
 
@@ -54,8 +50,6 @@ localcores = task.cpus - 2
 echo "=======Variables======="
 echo "Sample name: $sample_id"
 
-mkdir -p "${sample_id}"
-
 echo "Spaceranger count requested cores: $localcores"
 echo "Spaceranger count requested memory: $localmem"
 
@@ -65,10 +59,7 @@ if [[ "$rawImg" == *.gz ]]; then
     echo "Gunzip Microscope image"
     gunzip -c "$rawImg" > "$imgFile"
 else
-	echo "Microscope image already uncompressed"
-	if [[ "$rawImg" != "$imgFile" ]]; then
-		cp "$rawImg" "$imgFile"
-	fi
+	cp "$rawImg" "$imgFile"
 fi
 
 echo "=======Running Spaceranger Segment======="
@@ -76,15 +67,10 @@ spaceranger segment \
 	--localcores "$localcores" \
 	--localmem "$localmem" \
 	--disable-ui \
-	--max-nucleus-diameter-px 256 \
 	--id "$sample_id" \
 	--tissue-image "$imgFile"
 
 cp "$imgFile" "microscope.brightfield_image.tif"
-
-cp "${sample_id}/outs/nucleus_instance_mask.tiff" .
-cp "${sample_id}/outs/websummary.html" .
-cp "${sample_id}/outs/nucleus_segmentations.geojson" .
 
 """
 
@@ -94,12 +80,9 @@ cp "${sample_id}/outs/nucleus_segmentations.geojson" .
 workflow {
 
 
-SpaceRanger_Segment(g_10_0_g_27.map{i-> return i[1]}.splitCsv(header: true, sep: '\t').map { line -> tuple(line.sample_name, file(line.fastq_1), file(line.fastq_2), file(line.cyt_assist_image), line.microscope_image?.trim()?file(line.microscope_image):null, line.custom_alignment?.trim()?file(line.custom_alignment):null )})
+SpaceRanger_Segment(g_10_0_g_27.map{i-> return i[1]}.splitCsv(header: true, sep: '\t').map { line -> tuple(line.sample_name, file(line.fastq_1), file(line.fastq_2), file(line.cyt_assist_image), line.microscope_image?.trim()?file(line.microscope_image):null )})
 g_27_output_tgz00 = SpaceRanger_Segment.out.g_27_output_tgz00
 g_27_tiff_file11 = SpaceRanger_Segment.out.g_27_tiff_file11
-g_27_outputHTML22 = SpaceRanger_Segment.out.g_27_outputHTML22
-g_27_tiff_file33 = SpaceRanger_Segment.out.g_27_tiff_file33
-g_27_json44 = SpaceRanger_Segment.out.g_27_json44
 
 
 }
