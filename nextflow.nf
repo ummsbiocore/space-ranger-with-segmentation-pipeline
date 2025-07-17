@@ -5,7 +5,6 @@ params.outdir = 'results'
 if (!params.samplesheet){params.samplesheet = ""} 
 if (!params.reference_genome){params.reference_genome = ""} 
 if (!params.probe_set){params.probe_set = ""} 
-if (!params.LoupeJSON){params.LoupeJSON = ""} 
 
 if (params.samplesheet){
    Channel.fromPath(params.samplesheet, type: 'any').map{ file -> tuple(file.baseName, file) }.set{g_10_0_g_27}
@@ -16,7 +15,6 @@ if (params.samplesheet){
 }
 g_31_0_g_30 = file(params.reference_genome, type: 'any')
 g_32_2_g_30 = file(params.probe_set, type: 'any')
-g_36_5_g_30 = file(params.LoupeJSON, type: 'any')
 
 //* autofill
 if ($HOSTNAME == "default"){
@@ -109,13 +107,13 @@ if ($HOSTNAME == "default"){
 
 process Space_Ranger_Count {
 
+publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /${sample_id}.tar.gz$/) "output_targz/$filename"}
 input:
  path reference_genome
  tuple val(sample_id), file(fastq_1), file(fastq_2), file(target_cytassist_img), file(target_microscope_image)
  path probe_set
  path microscope_brightfield_tiff
  path nucleus_mask_tiff
- path in_loupe_json
 
 output:
  tuple val(sample_id), file("${sample_id}.tar.gz")  ,emit:g_30_space_ranger_out_targz00_g_33 
@@ -171,7 +169,6 @@ spaceranger count \
 	--custom-segmentation-file="$nucleus_mask_tiff" \
 	--nucleus-expansion-distance-micron=2 \
 	--cytaimage="$in_cyt_assist" \
-	--loupe-alignment="$in_loupe_json" \
 	--localcores="$localcores"\
 	--localmem="$localmem" \
 	--disable-ui \
@@ -267,7 +264,7 @@ g_27_tiff_file34_g_30 = SpaceRanger_Segment.out.g_27_tiff_file34_g_30
 g_27_json44 = SpaceRanger_Segment.out.g_27_json44
 
 
-Space_Ranger_Count(g_31_0_g_30,g_10_1_g_30.map{i-> return i[1]}.splitCsv(header: true, sep: '\t').map { line -> tuple(line.sample_name, file(line.fastq_1), file(line.fastq_2), file(line.cyt_assist_image), line.microscope_image?.trim()?file(line.microscope_image):null )},g_32_2_g_30,g_27_tiff_file13_g_30,g_27_tiff_file34_g_30,g_36_5_g_30)
+Space_Ranger_Count(g_31_0_g_30,g_10_1_g_30.map{i-> return i[1]}.splitCsv(header: true, sep: '\t').map { line -> tuple(line.sample_name, file(line.fastq_1), file(line.fastq_2), file(line.cyt_assist_image), line.microscope_image?.trim()?file(line.microscope_image):null )},g_32_2_g_30,g_27_tiff_file13_g_30,g_27_tiff_file34_g_30)
 g_30_space_ranger_out_targz00_g_33 = Space_Ranger_Count.out.g_30_space_ranger_out_targz00_g_33
 
 
