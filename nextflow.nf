@@ -37,7 +37,7 @@ output:
  path "microscope.brightfield_image.tif"  ,emit:g_27_tiff_file13_g_30 
  path "websummary.html"  ,emit:g_27_outputHTML22 
  path "nucleus_instance_mask.tiff"  ,emit:g_27_tiff_file34_g_30 
- path "nucleus_segmentations.geojson"  ,emit:g_27_json44 
+ path "nucleus_segmentations.geojson"  ,emit:g_27_json45_g_30 
 
 container "quay.io/kyle92/spaceranger:4.0.1"
 
@@ -114,14 +114,18 @@ input:
  path probe_set
  path microscope_brightfield_tiff
  path nucleus_mask_tiff
+ path nucleus_geojson
 
 output:
  tuple val(sample_id), file("${sample_id}.tar.gz")  ,emit:g_30_space_ranger_out_targz00_g_33 
 
 container "quay.io/kyle92/spaceranger:4.0.1"
 
-
 script:
+
+nuc_expan_dist = params.Space_Ranger_Count.nuc_expan_dist
+mask_type = params.Space_Ranger_Count.mask_type
+//* @style @multicolumn:{nuc_expan_dist, mask_type}
 
 in_cyt_assist = target_cytassist_img.toString().replaceFirst(/\.gz$/, '')
 
@@ -146,6 +150,15 @@ echo "Sample name: $sample_id"
 echo "Spaceranger count requested cores: $localcores"
 echo "Spaceranger count requested memory: $localmem"
 
+echo "======= Select Mask File ======="
+if [[ "$mask_type" == "geojson" ]]; then
+	echo "→ Using GeoJSON mask: $nucleus_geojson"
+	custom_mask="$nucleus_geojson"
+else
+	echo "→ Using TIFF mask: $nucleus_mask_tiff"
+	custom_mask="$nucleus_mask_tiff"
+fi
+
 echo "=======Extract Cytassist archive======="
 
 if [[ "$target_cytassist_img" == *.gz ]]; then
@@ -166,8 +179,8 @@ spaceranger count \
 	--fastqs="READS" \
 	--probe-set="$probe_set" \
 	--image="$microscope_brightfield_tiff" \
-	--custom-segmentation-file="$nucleus_mask_tiff" \
-	--nucleus-expansion-distance-micron=2 \
+	--custom-segmentation-file="\$custom_mask" \
+	--nucleus-expansion-distance-micron="$nuc_expan_dist" \
 	--cytaimage="$in_cyt_assist" \
 	--localcores="$localcores"\
 	--localmem="$localmem" \
@@ -178,6 +191,7 @@ echo "=======Processing Spaceranger outputs======="
 tar --no-same-owner -zcf ${sample_id}.tar.gz ${sample_id}
 
 """
+
 
 }
 
@@ -261,10 +275,10 @@ g_27_output_tgz00 = SpaceRanger_Segment.out.g_27_output_tgz00
 g_27_tiff_file13_g_30 = SpaceRanger_Segment.out.g_27_tiff_file13_g_30
 g_27_outputHTML22 = SpaceRanger_Segment.out.g_27_outputHTML22
 g_27_tiff_file34_g_30 = SpaceRanger_Segment.out.g_27_tiff_file34_g_30
-g_27_json44 = SpaceRanger_Segment.out.g_27_json44
+g_27_json45_g_30 = SpaceRanger_Segment.out.g_27_json45_g_30
 
 
-Space_Ranger_Count(g_31_0_g_30,g_10_1_g_30.map{i-> return i[1]}.splitCsv(header: true, sep: '\t').map { line -> tuple(line.sample_name, file(line.fastq_1), file(line.fastq_2), file(line.cyt_assist_image), line.microscope_image?.trim()?file(line.microscope_image):null )},g_32_2_g_30,g_27_tiff_file13_g_30,g_27_tiff_file34_g_30)
+Space_Ranger_Count(g_31_0_g_30,g_10_1_g_30.map{i-> return i[1]}.splitCsv(header: true, sep: '\t').map { line -> tuple(line.sample_name, file(line.fastq_1), file(line.fastq_2), file(line.cyt_assist_image), line.microscope_image?.trim()?file(line.microscope_image):null )},g_32_2_g_30,g_27_tiff_file13_g_30,g_27_tiff_file34_g_30,g_27_json45_g_30)
 g_30_space_ranger_out_targz00_g_33 = Space_Ranger_Count.out.g_30_space_ranger_out_targz00_g_33
 
 
