@@ -27,6 +27,7 @@ if ($HOSTNAME == "default"){
 
 process SpaceRanger_Segment {
 
+publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /${sample_id}\/${sample_id}.mri.tgz$/) "segment_tgz/$filename"}
 publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /microscope.brightfield_image.tif$/) "outputImage/$filename"}
 publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /websummary.html$/) "outputHTML/$filename"}
 input:
@@ -101,8 +102,6 @@ if ($HOSTNAME == "default"){
     $CPU  = 30
     $MEMORY = 120
 }
-//* platform
-//* platform
 //* autofill
 
 process Space_Ranger_Count {
@@ -110,7 +109,7 @@ process Space_Ranger_Count {
 publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /${sample_id}.tar.gz$/) "output_targz/$filename"}
 input:
  path reference_genome
- tuple val(sample_id), file(fastq_1), file(fastq_2), file(target_cytassist_img), file(target_microscope_image)
+ tuple val(sample_id), file(fastq_1), file(fastq_2), file(target_cytassist_img), file(target_microscope_image), file(custom_alignment)
  path probe_set
  path microscope_brightfield_tiff
  path nucleus_mask_tiff
@@ -125,12 +124,15 @@ script:
 
 nuc_expan_dist = params.Space_Ranger_Count.nuc_expan_dist
 mask_type = params.Space_Ranger_Count.mask_type
+
 //* @style @multicolumn:{nuc_expan_dist, mask_type}
+
+fname = custom_alignment ? (custom_alignment as Path).fileName.toString() : ''
+do_custom_alignment = (fname ==~ /input\.\d+/) ? 'no' : 'yes'
 
 in_cyt_assist = target_cytassist_img.toString().replaceFirst(/\.gz$/, '')
 
 println "FASTQ 1: $fastq_1\nFASTQ 2: $fastq_2"
-mvReads = "mv $fastq_1 $fastq_2 READS/"
 
 localmem = task.memory.toGiga().intValue()
 localcores = task.cpus - 2
@@ -140,7 +142,18 @@ echo "=======Prepare Reads======="
 # The following naming for FASTQ files is expected {sample_id}_S1_L00[Lane Number]_[Read Type]_001.fastq.gz
 
 mkdir READS
-$mvReads
+
+if [ "$fastq_1" != "$sample_id""_S1_R1_001.fastq.gz" ]; then
+	cp -L -- "$fastq_1" "READS/$sample_id""_S1_R1_001.fastq.gz"
+else
+	cp -L -- "$fastq_1" READS/
+fi
+
+if [ "$fastq_2" != "$sample_id""_S1_R2_001.fastq.gz" ]; then
+	cp -L -- "$fastq_2" "READS/$sample_id""_S1_R2_001.fastq.gz"
+else
+	cp -L -- "$fastq_2" READS/
+fi
 
 ls -l READS
 
@@ -171,27 +184,51 @@ echo "Reference: $reference_genome"
 mkdir REF
 tar -C REF/ --strip-components=1 -xzf $reference_genome
 
+echo "=======Checking custom alignmen parameters======="
+echo "Custom alignment raw: $custom_alignment"
+echo "Custom Alignment Argument will be performer: $do_custom_alignment"
+
 echo "=======Running Spaceranger======="
-spaceranger count \
-    --id="${sample_id}" \
-    --sample="$sample_id" \
-	--transcriptome="REF" \
-	--fastqs="READS" \
-	--probe-set="$probe_set" \
-	--image="$microscope_brightfield_tiff" \
-	--custom-segmentation-file="\$custom_mask" \
-	--nucleus-expansion-distance-micron="$nuc_expan_dist" \
-	--cytaimage="$in_cyt_assist" \
-	--localcores="$localcores"\
-	--localmem="$localmem" \
-	--disable-ui \
-	--create-bam=false
+
+if [[ "$do_custom_alignment" == "yes" ]]; then
+	echo "Executing with custom alignment file from user"
+	spaceranger count \
+		--id="${sample_id}" \
+    	--sample="$sample_id" \
+		--transcriptome="REF" \
+		--fastqs="READS" \
+		--probe-set="$probe_set" \
+		--image="$microscope_brightfield_tiff" \
+		--custom-segmentation-file="\$custom_mask" \
+		--nucleus-expansion-distance-micron="$nuc_expan_dist" \
+		--cytaimage="$in_cyt_assist" \
+		--loupe-alignment="$custom_alignment" \
+		--localcores="$localcores" \
+		--localmem="$localmem" \
+		--disable-ui \
+		--create-bam=false
+else
+	echo "Executing without custom alignment file from user"
+	spaceranger count \
+		--id="${sample_id}" \
+    	--sample="$sample_id" \
+		--transcriptome="REF" \
+		--fastqs="READS" \
+		--probe-set="$probe_set" \
+		--image="$microscope_brightfield_tiff" \
+		--custom-segmentation-file="\$custom_mask" \
+		--nucleus-expansion-distance-micron="$nuc_expan_dist" \
+		--cytaimage="$in_cyt_assist" \
+		--localcores="$localcores"\
+		--localmem="$localmem" \
+		--disable-ui \
+		--create-bam=false
+fi
 
 echo "=======Processing Spaceranger outputs======="
 tar --no-same-owner -zcf ${sample_id}.tar.gz ${sample_id}
 
 """
-
 
 }
 
@@ -266,6 +303,85 @@ cp ${name}_outs/binned_outputs/square_008um/cloupe.cloupe ${name}_cloupe.cloupe
 
 }
 
+//* autofill
+if ($HOSTNAME == "default"){
+    $CPU  = 1
+    $MEMORY = 30
+}
+//* autofill
+
+process Spaceranger_to_AnnData {
+
+publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /.*.h5ad$/) "h5ad/$filename"}
+input:
+ tuple val(sample_name), path(in_targz)
+ path nucleus_instance_mask
+
+output:
+ path "*.h5ad"  ,emit:g_39_h5ad00_g_38 
+
+container 'quay.io/viascientific/spatial_visium_python:1.0.0'
+
+script:
+
+target_bin_size = params.Spaceranger_to_AnnData.target_bin_size
+mask_type = params.Spaceranger_to_AnnData.mask_type
+
+"""
+mkdir $sample_name
+tar -C $sample_name --strip-components=1 -xzf $in_targz
+
+mkdir out_anndata
+
+cp ${nucleus_instance_mask} ${sample_name}/outs/segmented_outputs/
+
+visium_scanpy_pipeline.py \
+    --input-dir ${sample_name}/outs \
+    --output-dir out_anndata \
+    --sample-id ${sample_name} \
+    --target-bin ${target_bin_size} \
+    --mask-type ${mask_type}
+
+cp out_anndata/*.h5ad ./
+"""
+
+}
+
+//* autofill
+if ($HOSTNAME == "default"){
+    $CPU  = 10
+    $MEMORY = 40
+}
+//* platform
+//* platform
+//* autofill
+
+process spatial_h5ad_to_seurat {
+
+publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /.*.rds$/) "seuratrds/$filename"}
+input:
+ path in_h5ad
+
+output:
+ path "*.rds"  ,emit:g_38_rdsFile00 
+
+container 'quay.io/viascientific/schard:1.0.3'
+
+script:
+
+"""
+input_file="${in_h5ad}"
+out_base_name="\${input_file##*/}"
+out_base_name="\${out_base_name%_processed.h5ad}"
+
+echo "RDS will be saved with the basename \$out_base_name"
+
+Rscript -e "library(schard); seurat_obj <- schard::h5ad2seurat_spatial('\$input_file'); saveRDS(seurat_obj, '\$out_base_name.rds')"
+"""
+
+
+}
+
 
 workflow {
 
@@ -275,11 +391,13 @@ g_27_output_tgz00 = SpaceRanger_Segment.out.g_27_output_tgz00
 g_27_tiff_file13_g_30 = SpaceRanger_Segment.out.g_27_tiff_file13_g_30
 g_27_outputHTML22 = SpaceRanger_Segment.out.g_27_outputHTML22
 g_27_tiff_file34_g_30 = SpaceRanger_Segment.out.g_27_tiff_file34_g_30
+(g_27_tiff_file31_g_39) = [g_27_tiff_file34_g_30]
 g_27_json45_g_30 = SpaceRanger_Segment.out.g_27_json45_g_30
 
 
-Space_Ranger_Count(g_31_0_g_30,g_10_1_g_30.map{i-> return i[1]}.splitCsv(header: true, sep: '\t').map { line -> tuple(line.sample_name, file(line.fastq_1), file(line.fastq_2), file(line.cyt_assist_image), line.microscope_image?.trim()?file(line.microscope_image):null )},g_32_2_g_30,g_27_tiff_file13_g_30,g_27_tiff_file34_g_30,g_27_json45_g_30)
+Space_Ranger_Count(g_31_0_g_30,g_10_1_g_30.map{i-> return i[1]}.splitCsv(header: true, sep: '\t').map { line -> tuple(line.sample_name, file(line.fastq_1), file(line.fastq_2), file(line.cyt_assist_image), line.microscope_image?.trim()?file(line.microscope_image):null, line.custom_alignment?.trim()?file(line.custom_alignment):null )},g_32_2_g_30,g_27_tiff_file13_g_30,g_27_tiff_file34_g_30,g_27_json45_g_30)
 g_30_space_ranger_out_targz00_g_33 = Space_Ranger_Count.out.g_30_space_ranger_out_targz00_g_33
+(g_30_space_ranger_out_targz00_g_39) = [g_30_space_ranger_out_targz00_g_33]
 
 
 space_ranger_adapter(g_30_space_ranger_out_targz00_g_33)
@@ -292,6 +410,14 @@ g_33_h5_file55 = space_ranger_adapter.out.g_33_h5_file55
 g_33_h5_file66 = space_ranger_adapter.out.g_33_h5_file66
 g_33_h5_file77 = space_ranger_adapter.out.g_33_h5_file77
 g_33_outputDir88 = space_ranger_adapter.out.g_33_outputDir88
+
+
+Spaceranger_to_AnnData(g_30_space_ranger_out_targz00_g_39,g_27_tiff_file31_g_39)
+g_39_h5ad00_g_38 = Spaceranger_to_AnnData.out.g_39_h5ad00_g_38
+
+
+spatial_h5ad_to_seurat(g_39_h5ad00_g_38)
+g_38_rdsFile00 = spatial_h5ad_to_seurat.out.g_38_rdsFile00
 
 
 }
