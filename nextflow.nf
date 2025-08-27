@@ -57,7 +57,47 @@ imgFile = rawImg.replaceFirst(/\.gz$/, '')
 localmem = task.memory.toGiga().intValue()
 localcores = task.cpus - 2
 
+println "FASTQ 1: $fastq_1\nFASTQ 2: $fastq_2"
+
 """
+echo "=======Prepare Reads======="
+# The following naming for FASTQ files is expected {sample_id}_S1_L00[Lane Number]_[Read Type]_001.fastq.gz
+
+mkdir READS
+
+set -- $fastq_1; n1=\$#
+set -- $fastq_2; n2=\$#
+[ "\$n1" -eq "\$n2" ] || { echo "Mismatch: R1=\$n1 R2=\$n2"; exit 1; }
+
+if [ "\$n1" -gt 1 ]; then
+  cat $fastq_1 > READS/"$sample_id"_S1_R1_001.fastq.gz
+fi
+
+if [ "\$n1" -eq 1 ]; then
+  r1_first=\$(printf '%s\n' $fastq_1 | head -n1)
+  if [ "\$r1_first" != "${sample_id}"_S1_R1_001.fastq.gz ]; then
+    cp -L -- "\$r1_first" "READS/${sample_id}_S1_R1_001.fastq.gz"
+  else
+    cp -L -- "\$r1_first" READS/
+  fi
+fi
+
+if [ "\$n2" -gt 1 ]; then
+  cat $fastq_2 > READS/"$sample_id"_S1_R2_001.fastq.gz
+fi
+
+if [ "\$n2" -eq 1 ]; then
+  r2_first=\$(printf '%s\n' $fastq_2 | head -n1)
+  if [ "\$r2_first" != "${sample_id}"_S1_R2_001.fastq.gz ]; then
+    cp -L -- "\$r2_first" "READS/${sample_id}_S1_R2_001.fastq.gz"
+  else
+    cp -L -- "\$r2_first" READS/
+  fi
+fi
+
+ls -l READS
+
+
 echo "=======Variables======="
 echo "Sample name: $sample_id"
 
@@ -143,16 +183,34 @@ echo "=======Prepare Reads======="
 
 mkdir READS
 
-if [ "$fastq_1" != "$sample_id""_S1_R1_001.fastq.gz" ]; then
-	cp -L -- "$fastq_1" "READS/$sample_id""_S1_R1_001.fastq.gz"
-else
-	cp -L -- "$fastq_1" READS/
+set -- $fastq_1; n1=\$#
+set -- $fastq_2; n2=\$#
+[ "\$n1" -eq "\$n2" ] || { echo "Mismatch: R1=\$n1 R2=\$n2"; exit 1; }
+
+if [ "\$n1" -gt 1 ]; then
+  cat $fastq_1 > READS/"$sample_id"_S1_R1_001.fastq.gz
 fi
 
-if [ "$fastq_2" != "$sample_id""_S1_R2_001.fastq.gz" ]; then
-	cp -L -- "$fastq_2" "READS/$sample_id""_S1_R2_001.fastq.gz"
-else
-	cp -L -- "$fastq_2" READS/
+if [ "\$n1" -eq 1 ]; then
+  r1_first=\$(printf '%s\n' $fastq_1 | head -n1)
+  if [ "\$r1_first" != "${sample_id}"_S1_R1_001.fastq.gz ]; then
+    cp -L -- "\$r1_first" "READS/${sample_id}_S1_R1_001.fastq.gz"
+  else
+    cp -L -- "\$r1_first" READS/
+  fi
+fi
+
+if [ "\$n2" -gt 1 ]; then
+  cat $fastq_2 > READS/"$sample_id"_S1_R2_001.fastq.gz
+fi
+
+if [ "\$n2" -eq 1 ]; then
+  r2_first=\$(printf '%s\n' $fastq_2 | head -n1)
+  if [ "\$r2_first" != "${sample_id}"_S1_R2_001.fastq.gz ]; then
+    cp -L -- "\$r2_first" "READS/${sample_id}_S1_R2_001.fastq.gz"
+  else
+    cp -L -- "\$r2_first" READS/
+  fi
 fi
 
 ls -l READS
@@ -386,7 +444,7 @@ Rscript -e "library(schard); seurat_obj <- schard::h5ad2seurat_spatial('\$input_
 workflow {
 
 
-SpaceRanger_Segment(g_10_0_g_27.map{i-> return i[1]}.splitCsv(header: true, sep: '\t').map { line -> tuple(line.sample_name, file(line.fastq_1), file(line.fastq_2), file(line.cyt_assist_image), line.microscope_image?.trim()?file(line.microscope_image):null, line.custom_alignment?.trim()?file(line.custom_alignment):null )})
+SpaceRanger_Segment(g_10_0_g_27.map{i-> return i[1]}.splitCsv(header:true, sep:'\t').map{r->tuple(r.sample_name,file(r.fastq_1),file(r.fastq_2),file(r.cyt_assist_image),r.microscope_image?.trim()?file(r.microscope_image):null,r.custom_alignment?.trim()?file(r.custom_alignment):null)}.groupTuple().map{sid,r1s,r2s,cyts,mics,aligns->tuple(sid,r1s,r2s,cyts?.find{it},(mics?.findAll{it}?.unique())?:[],aligns?.find{it})})
 g_27_output_tgz00 = SpaceRanger_Segment.out.g_27_output_tgz00
 g_27_tiff_file13_g_30 = SpaceRanger_Segment.out.g_27_tiff_file13_g_30
 g_27_outputHTML22 = SpaceRanger_Segment.out.g_27_outputHTML22
@@ -395,7 +453,7 @@ g_27_tiff_file34_g_30 = SpaceRanger_Segment.out.g_27_tiff_file34_g_30
 g_27_json45_g_30 = SpaceRanger_Segment.out.g_27_json45_g_30
 
 
-Space_Ranger_Count(g_31_0_g_30,g_10_1_g_30.map{i-> return i[1]}.splitCsv(header: true, sep: '\t').map { line -> tuple(line.sample_name, file(line.fastq_1), file(line.fastq_2), file(line.cyt_assist_image), line.microscope_image?.trim()?file(line.microscope_image):null, line.custom_alignment?.trim()?file(line.custom_alignment):null )},g_32_2_g_30,g_27_tiff_file13_g_30,g_27_tiff_file34_g_30,g_27_json45_g_30)
+Space_Ranger_Count(g_31_0_g_30,g_10_1_g_30.map{i-> return i[1]}.splitCsv(header:true, sep:'\t').map{r->tuple(r.sample_name,file(r.fastq_1),file(r.fastq_2),file(r.cyt_assist_image),r.microscope_image?.trim()?file(r.microscope_image):null,r.custom_alignment?.trim()?file(r.custom_alignment):null)}.groupTuple().map{sid,r1s,r2s,cyts,mics,aligns->tuple(sid,r1s,r2s,cyts?.find{it},(mics?.findAll{it}?.unique())?:[],aligns?.find{it})},g_32_2_g_30,g_27_tiff_file13_g_30,g_27_tiff_file34_g_30,g_27_json45_g_30)
 g_30_space_ranger_out_targz00_g_33 = Space_Ranger_Count.out.g_30_space_ranger_out_targz00_g_33
 (g_30_space_ranger_out_targz00_g_39) = [g_30_space_ranger_out_targz00_g_33]
 
