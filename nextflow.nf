@@ -441,6 +441,299 @@ Rscript -e "library(schard); seurat_obj <- schard::h5ad2seurat_spatial('\$input_
 }
 
 
+process CellCharter_Segmentation {
+
+publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /.*_cellcharter.h5ad$/) "CellCharter_h5ad/$filename"}
+publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /.*_cluster_stability.pdf$/) "cluster_stability_report/$filename"}
+input:
+ path h5ad_file
+
+output:
+ path "*_cellcharter.h5ad"  ,emit:g_43_h5ad00 
+ path "*_cluster_stability.pdf"  ,emit:g_43_outputFilePdf11 
+
+container 'quay.io/viascientific/spatial-cellcharter:1.0.0'
+
+when:
+(params.run_cellcharter && (params.run_cellcharter == "yes"))
+
+script:
+n_layers = params.CellCharter_Segmentation.n_layers
+min_clusters = params.CellCharter_Segmentation.min_clusters
+max_clusters = params.CellCharter_Segmentation.max_clusters
+max_runs = params.CellCharter_Segmentation.max_runs
+convergence_tol = params.CellCharter_Segmentation.convergence_tol
+coord_type = params.CellCharter_Segmentation.coord_type
+delaunay = params.CellCharter_Segmentation.delaunay
+percentile = params.CellCharter_Segmentation.percentile
+
+//* @style @multicolumn:{n_layers, min_clusters, max_clusters, max_runs},{convergence_tol, coord_type, delaunay, percentile}
+"""
+#!/usr/bin/env python3
+# =============================================================================
+# CellCharter Spatial Clustering Workflow
+# =============================================================================
+
+import glob
+import os
+import re
+import anndata as ad
+import squidpy as sq
+import cellcharter as cc
+import scanpy as sc
+import scvi
+import numpy as np
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+from lightning.pytorch import seed_everything
+
+# -----------------------------------------------------------------------------
+# Parameters from Nextflow
+# -----------------------------------------------------------------------------
+
+h5ad_glob       = "${h5ad_file}"
+n_layers        = int("${n_layers}")
+min_clusters    = int("${min_clusters}")
+max_clusters    = int("${max_clusters}")
+max_runs        = int("${max_runs}")
+convergence_tol = float("${convergence_tol}")
+random_seed     = int("12345")
+coord_type      = "${coord_type}"
+delaunay        = "${delaunay}" == "True"
+percentile      = int("${percentile}")
+
+# Hard-coded sample column name
+SAMPLE_COL = "sample"
+
+print("==============================================")
+print("CellCharter Spatial Clustering Workflow")
+print("==============================================")
+print(f"H5AD glob:         {h5ad_glob}")
+print(f"Sample column:     {SAMPLE_COL}")
+print(f"Neighbor layers:   {n_layers}")
+print(f"Cluster range:     ({min_clusters}, {max_clusters})")
+print(f"Max runs:          {max_runs}")
+print(f"Convergence tol:   {convergence_tol}")
+print(f"Random seed:       {random_seed}")
+print(f"Coord type:        {coord_type}")
+print(f"Delaunay:          {delaunay}")
+print(f"Percentile:        {percentile}")
+print("==============================================")
+
+# -----------------------------------------------------------------------------
+# Set random seeds for reproducibility
+# -----------------------------------------------------------------------------
+
+seed_everything(random_seed)
+scvi.settings.seed = random_seed
+
+# -----------------------------------------------------------------------------
+# Helper functions
+# -----------------------------------------------------------------------------
+
+def get_sample_name(filepath):
+    # Extract sample name from filepath like '{sample}_processed.h5ad'
+    basename = os.path.basename(filepath)
+    # Remove _processed.h5ad suffix
+    sample_name = re.sub("_processed\\\\.h5ad\$", "", basename, flags=re.IGNORECASE)
+    # Fallback: just remove .h5ad
+    if sample_name == basename:
+        sample_name = re.sub("\\\\.h5ad\$", "", basename, flags=re.IGNORECASE)
+    return sample_name
+
+def ensure_counts_layer(adata):
+    # Ensure a counts layer exists with raw integer counts
+    # Check for existing counts layers
+    for layer_name in ['counts', 'raw_counts', 'raw']:
+        if layer_name in adata.layers:
+            layer_data = adata.layers[layer_name]
+            # Validate it contains integers
+            if hasattr(layer_data, 'data'):
+                is_integer = np.allclose(layer_data.data, np.round(layer_data.data))
+            else:
+                is_integer = np.allclose(layer_data, np.round(layer_data))
+
+            if is_integer:
+                print(f"  Using existing layer '{layer_name}' as counts")
+                if layer_name != 'counts':
+                    adata.layers['counts'] = adata.layers[layer_name]
+                return True
+            else:
+                print(f"  Warning: layer '{layer_name}' exists but contains non-integer values, skipping")
+
+    # Fall back to .raw if no counts layer found
+    if adata.raw is not None:
+        raw_X = adata.raw.X
+        # Validate .raw contains integers
+        if hasattr(raw_X, 'data'):
+            is_integer = np.allclose(raw_X.data, np.round(raw_X.data))
+        else:
+            is_integer = np.allclose(raw_X, np.round(raw_X))
+
+        if is_integer:
+            print("  Copying raw counts from .raw.X to layers['counts']")
+            adata.layers['counts'] = raw_X.copy()
+            return True
+        else:
+            raise ValueError("adata.raw.X does not contain integer counts (appears normalized)")
+
+    raise ValueError("No raw counts found in layers (counts/raw_counts/raw) or .raw")
+
+def ensure_sample_column(adata, sample_name):
+    # Ensure sample column exists in obs
+    if SAMPLE_COL not in adata.obs.columns:
+        print(f"  Creating '{SAMPLE_COL}' column with value '{sample_name}'")
+        adata.obs[SAMPLE_COL] = sample_name
+    else:
+        print(f"  Using existing '{SAMPLE_COL}' column")
+    adata.obs[SAMPLE_COL] = adata.obs[SAMPLE_COL].astype('category')
+
+def ensure_spatial_coords(adata):
+    # Ensure spatial coordinates exist in obsm
+    if 'spatial' in adata.obsm:
+        print(f"  Using existing obsm['spatial'] with shape {adata.obsm['spatial'].shape}")
+        return True
+    else:
+        raise ValueError("No spatial coordinates found in obsm['spatial']")
+
+# -----------------------------------------------------------------------------
+# 1. Load h5ad files
+# -----------------------------------------------------------------------------
+
+h5ad_files = sorted(glob.glob(h5ad_glob))
+if len(h5ad_files) == 0:
+    raise FileNotFoundError(f"No h5ad files found matching glob pattern: {h5ad_glob}")
+
+print(f"\\nFound {len(h5ad_files)} h5ad file(s):")
+
+adatas = []
+sample_names = []
+
+for f in h5ad_files:
+    sample_name = get_sample_name(f)
+    sample_names.append(sample_name)
+    print(f"\\n  Loading: {f}")
+    print(f"  Sample name: {sample_name}")
+
+    a = sc.read_h5ad(f)
+    print(f"  Shape: {a.n_obs} cells x {a.n_vars} features")
+
+    # Ensure counts layer
+    ensure_counts_layer(a)
+
+    # Ensure sample column
+    ensure_sample_column(a, sample_name)
+
+    # Ensure spatial coordinates
+    ensure_spatial_coords(a)
+
+    adatas.append(a)
+
+# Concatenate if multiple files
+if len(adatas) > 1:
+    print(f"\\nConcatenating {len(adatas)} samples...")
+    adata = ad.concat(adatas, axis=0, merge='same', join='inner', index_unique='_')
+    output_sample_name = "merged"
+else:
+    adata = adatas[0]
+    output_sample_name = sample_names[0]
+
+print(f"\\nFinal AnnData: {adata.n_obs} cells x {adata.n_vars} features")
+
+# -----------------------------------------------------------------------------
+# 2. scVI latent representation
+# -----------------------------------------------------------------------------
+
+print(f"\\nSetting up scVI with batch_key='{SAMPLE_COL}'...")
+scvi.model.SCVI.setup_anndata(
+    adata,
+    layer="counts",
+    batch_key=SAMPLE_COL,
+)
+
+model = scvi.model.SCVI(adata)
+print("Training scVI model...")
+model.train(early_stopping=True, enable_progress_bar=True)
+adata.obsm['X_scVI'] = model.get_latent_representation(adata).astype(np.float32)
+print(f"scVI latent representation shape: {adata.obsm['X_scVI'].shape}")
+
+# -----------------------------------------------------------------------------
+# 3. Spatial neighbors
+# -----------------------------------------------------------------------------
+
+print(f"\\nComputing spatial neighbors (coord_type='{coord_type}', delaunay={delaunay}, percentile={percentile})...")
+sq.gr.spatial_neighbors(
+    adata,
+    library_key=SAMPLE_COL,
+    coord_type=coord_type,
+    delaunay=delaunay,
+    spatial_key='spatial',
+    percentile=percentile,
+)
+print("Spatial neighbors computed.")
+
+# -----------------------------------------------------------------------------
+# 4. Remove long links (commented out per user request)
+# -----------------------------------------------------------------------------
+
+# cc.gr.remove_long_links(adata)
+
+# -----------------------------------------------------------------------------
+# 5. Aggregate neighbors
+# -----------------------------------------------------------------------------
+
+print(f"\\nAggregating neighbors (n_layers={n_layers})...")
+cc.gr.aggregate_neighbors(
+    adata,
+    n_layers=n_layers,
+    use_rep='X_scVI',
+    out_key='X_cellcharter',
+    sample_key=SAMPLE_COL,
+)
+print(f"Aggregated representation shape: {adata.obsm['X_cellcharter'].shape}")
+
+# -----------------------------------------------------------------------------
+# 6. ClusterAutoK
+# -----------------------------------------------------------------------------
+
+print(f"\\nRunning ClusterAutoK (n_clusters=({min_clusters},{max_clusters}), max_runs={max_runs})...")
+autok = cc.tl.ClusterAutoK(
+    n_clusters=(min_clusters, max_clusters),
+    max_runs=max_runs,
+    convergence_tol=convergence_tol,
+)
+autok.fit(adata, use_rep='X_cellcharter')
+
+stability_path = f"{output_sample_name}_cluster_stability.pdf"
+print(f"Saving stability plot to {stability_path}...")
+cc.pl.autok_stability(autok, save=stability_path)
+
+adata.obs['cluster_cellcharter'] = autok.predict(adata, use_rep='X_cellcharter')
+n_final = adata.obs['cluster_cellcharter'].nunique()
+print(f"ClusterAutoK selected {n_final} clusters.")
+
+# -----------------------------------------------------------------------------
+# 7. Save annotated h5ad
+# -----------------------------------------------------------------------------
+
+output_h5ad = f"{output_sample_name}_cellcharter.h5ad"
+print(f"\\nSaving annotated AnnData to {output_h5ad}...")
+adata.write(output_h5ad)
+
+print("\\n==============================================")
+print("CellCharter workflow complete!")
+print(f"  Stability plot: {stability_path}")
+print(f"  Annotated h5ad: {output_h5ad}")
+print(f"  Total cells:    {adata.n_obs}")
+print(f"  Clusters found: {n_final}")
+print("==============================================")
+"""
+
+
+}
+
+
 workflow {
 
 
@@ -472,10 +765,22 @@ g_33_outputDir88 = space_ranger_adapter.out.g_33_outputDir88
 
 Spaceranger_to_AnnData(g_30_space_ranger_out_targz00_g_39,g_27_tiff_file31_g_39)
 g_39_h5ad00_g_38 = Spaceranger_to_AnnData.out.g_39_h5ad00_g_38
+(g_39_h5ad00_g_43) = [g_39_h5ad00_g_38]
 
 
 spatial_h5ad_to_seurat(g_39_h5ad00_g_38)
 g_38_rdsFile00 = spatial_h5ad_to_seurat.out.g_38_rdsFile00
+
+
+if (!((params.run_cellcharter && (params.run_cellcharter == "yes")))){
+g_39_h5ad00_g_43.set{g_43_h5ad00}
+g_43_outputFilePdf11 = Channel.empty()
+} else {
+
+CellCharter_Segmentation(g_39_h5ad00_g_43.collect())
+g_43_h5ad00 = CellCharter_Segmentation.out.g_43_h5ad00
+g_43_outputFilePdf11 = CellCharter_Segmentation.out.g_43_outputFilePdf11
+}
 
 
 }

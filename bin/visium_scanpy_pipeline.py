@@ -197,6 +197,8 @@ def main():
     if not sparse.issparse(adata.X):
         adata.X = sparse.csc_matrix(adata.X)
 
+    adata.obs['sample'] = lib 
+
     #  Write out processed AnnData
     os.makedirs(args.output_dir, exist_ok=True)
     out_fp = os.path.join(args.output_dir, f"{lib}_processed.h5ad")
