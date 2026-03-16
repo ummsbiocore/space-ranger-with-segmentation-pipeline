@@ -5,6 +5,7 @@ params.outdir = 'results'
 if (!params.samplesheet){params.samplesheet = ""} 
 if (!params.reference_genome){params.reference_genome = ""} 
 if (!params.probe_set){params.probe_set = ""} 
+if (!params.calculate_segmentation){params.calculate_segmentation = ""} 
 // Stage empty file to be used as an optional input where required
 ch_empty_file_1 = file("$baseDir/.emptyfiles/NO_FILE_1", hidden:true)
 ch_empty_file_2 = file("$baseDir/.emptyfiles/NO_FILE_2", hidden:true)
@@ -18,6 +19,7 @@ if (params.samplesheet){
 }
 g_31_0_g_30 = file(params.reference_genome, type: 'any')
 g_32_2_g_30 = file(params.probe_set, type: 'any')
+Channel.value(params.calculate_segmentation).set{g_46_1_g_27}
 
 //* autofill
 if ($HOSTNAME == "default"){
@@ -35,19 +37,18 @@ publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /mi
 publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /websummary.html$/) "outputHTML/$filename"}
 input:
  tuple val(sample_id), file(fastq_1), file(fastq_2), file(target_cytassist_img), file(target_microscope_image), file(custom_alignment), file(custom_segmentation_mask)
+ val calculate_segmentation
 
 output:
- tuple val(sample_id), file("${sample_id}/${sample_id}.mri.tgz")  ,emit:g_27_output_tgz00 
- path "microscope.brightfield_image.tif"  ,emit:g_27_tiff_file11 
+ tuple val(sample_id), file("${sample_id}/${sample_id}.mri.tgz") ,optional:true  ,emit:g_27_output_tgz00 
+ path "microscope.brightfield_image.tif"  ,emit:g_27_tiff_file13_g_30 
  path "websummary.html" ,optional:true  ,emit:g_27_outputHTML22 
  path "nucleus_instance_mask.tiff" ,optional:true  ,emit:g_27_tiff_file34_g_30 
  path "nucleus_segmentations.geojson" ,optional:true  ,emit:g_27_json45_g_30 
 
-container "quay.io/kyle92/spaceranger:4.0.1"
+container "quay.io/viascientific/spaceranger:4.0.1"
 
 script:
-
-calculate_segmentation = params.SpaceRanger_Segment.calculate_segmentation
 
 if (!target_microscope_image || !target_microscope_image.exists() || target_microscope_image.size() == 0) {
 	error "Required microscope image is missing or empty: ${target_microscope_image}"
@@ -115,8 +116,6 @@ ls -l READS
 echo "=======Variables======="
 echo "Sample name: $sample_id"
 
-mkdir -p "${sample_id}"
-
 echo "Spaceranger count requested cores: $localcores"
 echo "Spaceranger count requested memory: $localmem"
 
@@ -154,11 +153,19 @@ else
 	cp "$imgFile" "microscope.brightfield_image.tif"
 
 	if [[ "$custom_mask_path" == *.tiff ]] || [[ "$custom_mask_path" == *.tif ]]; then
-		cp "$custom_mask_path" nucleus_instance_mask.tiff
-		echo "Copied TIFF mask to nucleus_instance_mask.tiff"
+		if [[ "\$(basename "$custom_mask_path")" != "nucleus_instance_mask.tiff" ]]; then
+			cp "$custom_mask_path" nucleus_instance_mask.tiff
+			echo "Copied TIFF mask to nucleus_instance_mask.tiff"
+		else
+			echo "TIFF mask already named nucleus_instance_mask.tiff, no copy needed"
+		fi
 	elif [[ "$custom_mask_path" == *.geojson ]]; then
-		cp "$custom_mask_path" nucleus_segmentations.geojson
-		echo "Copied GeoJSON mask to nucleus_segmentations.geojson"
+		if [[ "\$(basename "$custom_mask_path")" != "nucleus_segmentations.geojson" ]]; then
+			cp "$custom_mask_path" nucleus_segmentations.geojson
+			echo "Copied GeoJSON mask to nucleus_segmentations.geojson"
+		else
+			echo "GeoJSON mask already named nucleus_segmentations.geojson, no copy needed"
+		fi
 	else
 		echo "ERROR: Unsupported mask format: $custom_mask_path"
 		echo "Supported formats: .tiff, .tif, .geojson"
@@ -173,7 +180,7 @@ fi
 //* autofill
 if ($HOSTNAME == "default"){
     $CPU  = 30
-    $MEMORY = 120
+    $MEMORY = 200
 }
 //* autofill
 
@@ -181,15 +188,16 @@ process Space_Ranger_Count {
 
 input:
  path reference_genome
- tuple val(sample_id), file(fastq_1), file(fastq_2), file(target_cytassist_img), file(target_microscope_image), file(custom_alignment), file(custom_segmentation_mask)
+ tuple val(sample_id), file(fastq_1), file(fastq_2), file(target_cytassist_img), file(target_microscope_image), file(custom_alignment)
  path probe_set
+ path microscope_brightfield_tiff
  path nucleus_mask_tiff
  path nucleus_geojson
 
 output:
  tuple val(sample_id), file("${sample_id}.tar.gz")  ,emit:g_30_space_ranger_out_targz00_g_33 
 
-container "quay.io/kyle92/spaceranger:4.0.1"
+container "quay.io/viascientific/spaceranger:4.0.1"
 
 script:
 
@@ -772,9 +780,9 @@ print("==============================================")
 workflow {
 
 
-SpaceRanger_Segment(g_10_0_g_27.map{i-> return i[1]}.splitCsv(header:true, sep:'\t').map{r->tuple(r.sample_name,file(r.fastq_1),file(r.fastq_2),file(r.cyt_assist_image),r.microscope_image?.trim()?file(r.microscope_image):null,r.custom_alignment?.trim()?file(r.custom_alignment):null,r.custom_mask?.trim()?file(r.custom_mask):null)}.groupTuple().map{sid,r1s,r2s,cyts,mics,aligns,masks->tuple(sid,r1s,r2s,cyts?.find{it},(mics?.findAll{it}?.unique())?:[],aligns?.find{it},masks?.find{it})})
+SpaceRanger_Segment(g_10_0_g_27.map{i-> return i[1]}.splitCsv(header:true, sep:'\t').map{r->tuple(r.sample_name,file(r.fastq_1),file(r.fastq_2),file(r.cyt_assist_image),r.microscope_image?.trim()?file(r.microscope_image):null,r.custom_alignment?.trim()?file(r.custom_alignment):null,r.custom_mask?.trim()?file(r.custom_mask):null)}.groupTuple().map{sid,r1s,r2s,cyts,mics,aligns,masks->tuple(sid,r1s,r2s,cyts?.find{it},(mics?.findAll{it}?.unique())?:[],aligns?.find{it},masks?.find{it})},g_46_1_g_27)
 g_27_output_tgz00 = SpaceRanger_Segment.out.g_27_output_tgz00
-g_27_tiff_file11 = SpaceRanger_Segment.out.g_27_tiff_file11
+g_27_tiff_file13_g_30 = SpaceRanger_Segment.out.g_27_tiff_file13_g_30
 g_27_outputHTML22 = SpaceRanger_Segment.out.g_27_outputHTML22
 g_27_tiff_file34_g_30 = SpaceRanger_Segment.out.g_27_tiff_file34_g_30
 (g_27_tiff_file31_g_39) = [g_27_tiff_file34_g_30]
@@ -784,7 +792,7 @@ g_27_tiff_file34_g_30= g_27_tiff_file34_g_30.ifEmpty(ch_empty_file_1)
 g_27_json45_g_30= g_27_json45_g_30.ifEmpty(ch_empty_file_2) 
 
 
-Space_Ranger_Count(g_31_0_g_30,g_10_1_g_30.map{i-> return i[1]}.splitCsv(header:true, sep:'\t').map{r->tuple(r.sample_name,file(r.fastq_1),file(r.fastq_2),file(r.cyt_assist_image),r.microscope_image?.trim()?file(r.microscope_image):null,r.custom_alignment?.trim()?file(r.custom_alignment):null,r.custom_mask?.trim()?file(r.custom_mask):null)}.groupTuple().map{sid,r1s,r2s,cyts,mics,aligns,masks->tuple(sid,r1s,r2s,cyts?.find{it},(mics?.findAll{it}?.unique())?:[],aligns?.find{it},masks?.find{it})},g_32_2_g_30,g_27_tiff_file34_g_30,g_27_json45_g_30)
+Space_Ranger_Count(g_31_0_g_30,g_10_1_g_30.map{i-> return i[1]}.splitCsv(header:true, sep:'\t').map{r->tuple(r.sample_name,file(r.fastq_1),file(r.fastq_2),file(r.cyt_assist_image),r.microscope_image?.trim()?file(r.microscope_image):null,r.custom_alignment?.trim()?file(r.custom_alignment):null)}.groupTuple().map{sid,r1s,r2s,cyts,mics,aligns->tuple(sid,r1s,r2s,cyts?.find{it},(mics?.findAll{it}?.unique())?:[],aligns?.find{it})},g_32_2_g_30,g_27_tiff_file13_g_30,g_27_tiff_file34_g_30,g_27_json45_g_30)
 g_30_space_ranger_out_targz00_g_33 = Space_Ranger_Count.out.g_30_space_ranger_out_targz00_g_33
 (g_30_space_ranger_out_targz00_g_39) = [g_30_space_ranger_out_targz00_g_33]
 
