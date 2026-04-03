@@ -46,7 +46,7 @@ output:
  path "nucleus_instance_mask.tiff" ,optional:true  ,emit:g_27_tiff_file34_g_30 
  path "nucleus_segmentations.geojson" ,optional:true  ,emit:g_27_json45_g_30 
 
-container "quay.io/viascientific/spaceranger:4.0.1"
+container "quay.io/ummsbiocore/spaceranger:4.0.1"
 
 script:
 
@@ -197,7 +197,7 @@ input:
 output:
  tuple val(sample_id), file("${sample_id}.tar.gz")  ,emit:g_30_space_ranger_out_targz00_g_33 
 
-container "quay.io/viascientific/spaceranger:4.0.1"
+container "quay.io/ummsbiocore/spaceranger:4.0.1"
 
 script:
 
@@ -361,7 +361,7 @@ output:
  tuple val(name), file("${name}_raw_feature_bc_matrix.h5")  ,emit:g_33_h5_file77 
  path "${name}_outs"  ,emit:g_33_outputDir88 
 
-container "quay.io/viascientific/spaceranger:4.0.1"
+container "quay.io/ummsbiocore/spaceranger:4.0.1"
 
 script:
 
@@ -421,7 +421,7 @@ input:
 output:
  path "*.h5ad"  ,emit:g_39_h5ad00_g_38 
 
-container 'quay.io/viascientific/spatial_visium_python:1.0.0'
+container 'quay.io/ummsbiocore/spatial_visium_python:1.0.0'
 
 script:
 
@@ -466,7 +466,7 @@ input:
 output:
  path "*.rds"  ,emit:g_38_rdsFile00 
 
-container 'quay.io/viascientific/schard:1.0.3'
+container 'quay.io/ummsbiocore/schard:1.0.3'
 
 script:
 
@@ -495,7 +495,7 @@ output:
  path "*_cellcharter.h5ad"  ,emit:g_43_h5ad00 
  path "*_cluster_stability.pdf"  ,emit:g_43_outputFilePdf11 
 
-container 'quay.io/viascientific/spatial-cellcharter:1.0.0'
+container 'quay.io/ummsbiocore/spatial-cellcharter:1.0.0'
 
 when:
 (params.run_cellcharter && (params.run_cellcharter == "yes"))
